@@ -56,6 +56,7 @@
           <button id="btn-mood">Set my mood 🥰</button>
           <button id="btn-note">Send a sweet note 💌</button>
           <button id="btn-ask">Love question 💭</button>
+          <button id="btn-ttt">Play Tic-Tac-Toe 🎮</button>
           <button id="btn-vb">Chat with Virtual Bro</button>
           <button id="btn-wall">Change wallpaper</button>
           <button id="btn-test">Test call servers</button>
@@ -87,7 +88,7 @@
   <footer>
     <div id="frow" class="frow">
       <button id="btn-attach" title="Attach photo or file"><ion-icon name="attach-outline"></ion-icon></button>
-      <button id="btn-love" title="Send a beat, hug or love"><span class="lip">💋</span></button>
+      <button id="btn-love" title="Send a kiss, hug or love"><span class="lip">💋</span></button>
       <input type="file" id="file" class="hidden">
       <input type="color" id="wall" class="hidden">
       <input id="msg" type="text" placeholder="Type a message..." autocomplete="off">
@@ -116,8 +117,15 @@
 </div>
 
 <div id="vb" class="overlay hidden vbo">
-  <div class="vbh"><h3>Virtual Bro</h3><div><button id="vb-full"><ion-icon name="expand"></ion-icon></button><button id="vb-close"><ion-icon name="close"></ion-icon></button></div></div>
-  <iframe id="vb-frame" src="" title="Virtual Bro"></iframe>
+  <div class="vbh">
+    <div class="vbt"><h3>Virtual Bro 🤖</h3><small id="vb-sub">Reading your last 100 chats…</small></div>
+    <div><button id="vb-clear" title="Clear conversation"><ion-icon name="trash-outline"></ion-icon></button><button id="vb-close" title="Close"><ion-icon name="close"></ion-icon></button></div>
+  </div>
+  <div id="vb-msgs" class="vbm"></div>
+  <div class="vbf">
+    <input id="vb-in" type="text" placeholder="Talk to Virtual Bro..." autocomplete="off">
+    <button id="vb-send" title="Send"><ion-icon name="send"></ion-icon></button>
+  </div>
 </div>
 
 <div id="call-screen" class="overlay hidden callo">
@@ -138,7 +146,7 @@
       <button id="btn-switch-cam" class="call-btn"><ion-icon name="camera-reverse"></ion-icon></button>
       <button id="btn-toggle-speaker" class="call-btn"><ion-icon name="volume-high"></ion-icon></button>
       <button id="btn-fullscreen-call" class="call-btn"><ion-icon name="expand"></ion-icon></button>
-      <button id="btn-call-beat" class="call-btn beat" title="Send a beat">💋</button>
+      <button id="btn-call-kiss" class="call-btn kiss" title="Send a kiss">💋</button>
       <button id="btn-accept-call" class="call-btn accept hidden"><ion-icon name="checkmark-circle"></ion-icon></button>
       <button id="btn-hangup-call" class="call-btn hangup"><ion-icon name="close-circle"></ion-icon></button>
     </div>
@@ -149,6 +157,15 @@
   <button id="btn-dl" class="vbtn" style="right:78px" title="Download"><ion-icon name="download-outline"></ion-icon></button>
   <button id="btn-vclose" class="vbtn" title="Close"><ion-icon name="close"></ion-icon></button>
   <img id="viewer-img" alt="Photo">
+</div>
+
+<div id="ttt" class="overlay hidden">
+  <div class="card tttcard">
+    <h2>Tic-Tac-Toe</h2>
+    <p id="ttt-info">Press New game to start 💕</p>
+    <div id="ttt-board" class="ttt"></div>
+    <div class="row"><button id="ttt-close" class="btn ghost">Close</button><button id="ttt-new" class="btn">New game</button></div>
+  </div>
 </div>
 
 <div id="picker" class="picker hidden"></div>
