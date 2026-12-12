@@ -1470,19 +1470,47 @@ function aiCfg() { let s = {}; try { s = JSON.parse(lsGet(LS_SET) || "{}") || {}
 function aiCfgSave(p) { lsSet(LS_SET, JSON.stringify({ ...aiCfg(), ...p })); }
 const shuffle = (a) => a.map((v) => [Math.random(), v]).sort((x, y) => x[0] - y[0]).map((x) => x[1]);
 
-const AUTO_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
-const MODEL_CHOICES = [["auto", "Auto (recommended)"], ["gemini-flash-latest", "gemini-flash-latest"], ["gemini-2.5-flash", "gemini-2.5-flash"], ["gemini-2.5-flash-lite", "gemini-2.5-flash-lite (fastest)"], ["gemini-2.0-flash", "gemini-2.0-flash"]];
+/* Fast models first (they think very little, so answers come back in about a second). The model that worked last is remembered and tried first. */
+const LS_MODEL = "broraa_ai_model_ok";
+const AUTO_MODELS = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-3.6-flash", "gemini-flash-latest"];
+const MODEL_CHOICES = [["auto", "Auto: fastest that works (recommended)"], ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite (very fast)"], ["gemini-3.6-flash", "gemini-3.6-flash (smarter, slower)"], ["gemini-3.8-flash", "gemini-3.8-flash (smartest, slowest)"], ["gemini-flash-latest", "gemini-flash-latest"]];
 /* Three ways to send the key: x-goog-api-key header, ?key= query string, and the Vertex AI express endpoint (which AQ. keys were first made for). The one that works is remembered. */
 const GURL = {
-    header: (m, k) => ({ url: `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, headers: { "Content-Type": "application/json", "x-goog-api-key": k } }),
-    query: (m, k) => ({ url: `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(k)}`, headers: { "Content-Type": "application/json" } }),
-    vertex: (m, k) => ({ url: `https://aiplatform.googleapis.com/v1/publishers/google/models/${m}:generateContent?key=${encodeURIComponent(k)}`, headers: { "Content-Type": "application/json" } })
+    header: (m, k, st) => ({ url: `https://generativelanguage.googleapis.com/v1beta/models/${m}:${st ? "streamGenerateContent?alt=sse" : "generateContent"}`, headers: { "Content-Type": "application/json", "x-goog-api-key": k } }),
+    query: (m, k, st) => ({ url: `https://generativelanguage.googleapis.com/v1beta/models/${m}:${st ? "streamGenerateContent?alt=sse&" : "generateContent?"}key=${encodeURIComponent(k)}`, headers: { "Content-Type": "application/json" } }),
+    vertex: (m, k, st) => ({ url: `https://aiplatform.googleapis.com/v1/publishers/google/models/${m}:${st ? "streamGenerateContent?alt=sse&" : "generateContent?"}key=${encodeURIComponent(k)}`, headers: { "Content-Type": "application/json" } })
 };
-async function geminiRaw({ system = "", contents, json = false, temperature = 0.95 }) {
+/* Reads a streamed (SSE) Gemini answer and reports the growing text as it arrives */
+async function sseRead(r, onText) {
+    const st = { text: "", fin: "", err: null, broken: false };
+    const eat = (ln) => {
+        if (!ln.startsWith("data:")) return;
+        const p = ln.slice(5).trim(); if (!p || p === "[DONE]") return;
+        let j; try { j = JSON.parse(p); } catch (e) { return; }
+        if (j.error) { st.err = Object.assign(new Error(j.error.message || "stream error"), { status: Number(j.error.code) || 500 }); return; }
+        if (j.promptFeedback && j.promptFeedback.blockReason) st.fin = j.promptFeedback.blockReason;
+        const c = j.candidates && j.candidates[0]; if (!c) return;
+        if (c.finishReason) st.fin = c.finishReason;
+        const t = c.content && c.content.parts ? c.content.parts.map((x) => (x.thought ? "" : x.text || "")).join("") : "";
+        if (t) { st.text += t; try { onText(st.text); } catch (e) {} }
+    };
+    let buf = "";
+    try {
+        if (r.body && r.body.getReader) {
+            const rd = r.body.getReader(), dec = new TextDecoder();
+            for (;;) { const { done, value } = await rd.read(); if (done) break; buf += dec.decode(value, { stream: true }); const ls = buf.split(/\r?\n/); buf = ls.pop(); ls.forEach(eat); }
+            buf += dec.decode();
+        } else buf = await r.text();
+    } catch (e) { st.broken = true; }
+    buf.split(/\r?\n/).forEach(eat);
+    return st;
+}
+async function geminiRaw({ system = "", contents, json = false, temperature = 0.95, onText = null }) {
     const key = aiKey();
     if (!key) throw Object.assign(new Error("No Gemini key saved"), { code: "nokey" });
     if (navigator.onLine === false) throw Object.assign(new Error("Offline"), { code: "offline" });
-    const cfg = aiCfg(), models = !cfg.model || cfg.model === "auto" ? AUTO_MODELS : [cfg.model];
+    const t0 = performance.now(), cfg = aiCfg(), auto = !cfg.model || cfg.model === "auto" || !MODEL_CHOICES.some(([v]) => v === cfg.model), okm = lsGet(LS_MODEL);
+    const models = auto ? (okm && AUTO_MODELS.includes(okm) ? [okm, ...AUTO_MODELS.filter((x) => x !== okm)] : AUTO_MODELS) : [cfg.model];
     const order = ["header", "query", "vertex"], saved = lsGet(LS_TR);
     if (order.includes(saved)) { order.splice(order.indexOf(saved), 1); order.unshift(saved); }
     const body = JSON.stringify({ ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}), contents, generationConfig: { temperature, topP: 0.95, ...(json ? { responseMimeType: "application/json" } : {}) } });
@@ -1490,23 +1518,31 @@ async function geminiRaw({ system = "", contents, json = false, temperature = 0.
     const keep = (e) => { if (!best || (best.code === "network" && e.code !== "network")) best = e; };
     outer: for (const tr of order) {
         for (const m of models) {
-            let r, j;
+            let ok = false, status = 0, txt = "", msg = "", why = "";
+            const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), onText ? 20000 : 35000);
             try {
-                const q = GURL[tr](m, key);
-                r = await fetch(q.url, { method: "POST", headers: q.headers, body });
-                j = await r.json().catch(() => ({}));
-            } catch (e) { log.push(`${tr} · ${m} → network or CORS error`); keep(Object.assign(new Error("network"), { code: "network" })); break; }
-            if (r.ok) {
-                const c = j.candidates && j.candidates[0], txt = c && c.content && c.content.parts ? c.content.parts.map((p) => p.text || "").join("").trim() : "";
-                if (txt) { lsSet(LS_TR, tr); return { text: txt, model: m, transport: tr, log }; }
-                const why = (j.promptFeedback && j.promptFeedback.blockReason) || (c && c.finishReason) || "empty";
+                const q = GURL[tr](m, key, !!onText);
+                const r = await fetch(q.url, { method: "POST", headers: q.headers, body, signal: ctl.signal });
+                status = r.status; ok = r.ok;
+                if (r.ok && onText) {
+                    clearTimeout(to);
+                    const s = await sseRead(r, onText);
+                    txt = s.text.trim(); why = s.fin || "empty";
+                    if (!txt && s.err) { ok = false; status = s.err.status; msg = s.err.message; }
+                } else {
+                    const j = await r.json().catch(() => ({}));
+                    if (r.ok) { const c = j.candidates && j.candidates[0]; txt = c && c.content && c.content.parts ? c.content.parts.map((x) => x.text || "").join("").trim() : ""; why = (j.promptFeedback && j.promptFeedback.blockReason) || (c && c.finishReason) || "empty"; }
+                    else msg = (j && j.error && j.error.message) || "HTTP " + r.status;
+                }
+            } catch (e) { log.push(`${tr} · ${m} → ${e && e.name === "AbortError" ? "timed out" : "network or CORS error"}`); keep(Object.assign(new Error("network"), { code: "network" })); break; } finally { clearTimeout(to); }
+            if (ok) {
+                if (txt) { lsSet(LS_TR, tr); if (auto) lsSet(LS_MODEL, m); return { text: txt, model: m, transport: tr, log, ms: Math.round(performance.now() - t0) }; }
                 log.push(`${tr} · ${m} → 200 but no text (${why})`); keep(Object.assign(new Error("Gemini returned no text (" + why + ")"), { code: "empty" })); continue;
             }
-            const msg = (j && j.error && j.error.message) || "HTTP " + r.status, st = r.status;
-            log.push(`${tr} · ${m} → ${st} ${String(msg).slice(0, 150)}`);
-            keep(Object.assign(new Error(msg), { status: st }));
-            if (st === 404 || (st === 400 && /model/i.test(msg) && !/key/i.test(msg))) continue;
-            if (st === 429 || st >= 500) { if (m === models[models.length - 1]) break outer; continue; }
+            log.push(`${tr} · ${m} → ${status} ${String(msg).slice(0, 150)}`);
+            keep(Object.assign(new Error(msg), { status }));
+            if (status === 404 || (status === 400 && /model/i.test(msg) && !/key/i.test(msg))) continue;
+            if (status === 429 || status >= 500) { if (m === models[models.length - 1]) break outer; continue; }
             break;
         }
     }
@@ -1545,22 +1581,41 @@ function slimMsg(m) {
     if (!t) return null;
     return { sender: m.sender, text: t, raw: kind === "text" ? raw : "", ts: m.timestamp || 0 };
 }
+/* Older chats are text-only here and kept for 6 hours on this device, so after the first use nothing big is downloaded again. */
+const ccKey = () => `broraa_ai_chatcache_${me}`, CC_TTL = 6 * 3600e3;
+function ccLoad() {
+    try {
+        const o = JSON.parse(lsGet(ccKey()) || "null");
+        if (!o || !Array.isArray(o.rows) || Date.now() - (o.t || 0) > CC_TTL) return null;
+        return o.rows.map(([k, s, t, r, ts]) => [k, { sender: s, text: t, raw: r ? t : "", ts }]);
+    } catch (e) { return null; }
+}
+function ccSave(entries) {
+    lsSet(ccKey(), JSON.stringify({ t: Date.now(), rows: entries.slice(-170).map(([k, m]) => [k, m.sender, m.text, m.raw && m.raw === m.text ? 1 : 0, m.ts]) }));
+}
 async function chatRows(limit = 100) {
     for (let i = 0; i < 40 && !ready; i++) await sleep(100);
     const live = Object.keys(msgs).filter((k) => !String(k).startsWith("temp_")).sort();
     if (chatOld === null) {
-        const need = limit + 15 - live.length, got = [];
+        const need = limit + 12 - live.length, liveOk = live.filter((k) => slimMsg(msgs[k])).length;
+        let got = [];
         if (need > 0 && live.length) {
-            try {
-                const snap = await get(query(ref(db, "messages"), orderByKey(), endBefore(live[0]), limitToLast(need)));
-                snap.forEach((c) => { got.push([c.key, slimMsg(c.val())]); });
-            } catch (e) { throw new Error("Couldn't read the older chats"); }
+            const cached = ccLoad(), older = cached ? cached.filter(([k]) => k < live[0]) : [];
+            if (cached && cached.length && cached[cached.length - 1][0] >= live[0] && older.length + liveOk >= limit) got = older;
+            else {
+                try {
+                    const snap = await get(query(ref(db, "messages"), orderByKey(), endBefore(live[0]), limitToLast(need)));
+                    snap.forEach((c) => { const m = slimMsg(c.val()); if (m) got.push([c.key, m]); });
+                } catch (e) { throw new Error("Couldn't read the older chats"); }
+            }
         }
         chatOld = got;
     }
     const map = new Map(chatOld);
-    live.forEach((k) => map.set(k, slimMsg(msgs[k])));
-    return [...map.entries()].filter(([, m]) => m).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).slice(-limit).map(([, m]) => m);
+    live.forEach((k) => { const m = slimMsg(msgs[k]); if (m) map.set(k, m); else map.delete(k); });
+    const all = [...map.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    ccSave(all);
+    return all.slice(-limit).map(([, m]) => m);
 }
 const chatLine = (x) => `[${new Date(x.ts).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}] ${x.sender}: ${x.text}`;
 async function aiChats() {
@@ -1578,9 +1633,9 @@ function aiBase(ctx, extra = "") {
         extra
     ].filter(Boolean).join("\n\n");
 }
-async function aiText(prompt, { extra = "", ctx = true, temperature = 0.95 } = {}) {
+async function aiText(prompt, { extra = "", ctx = true, temperature = 0.95, onText = null } = {}) {
     const c = ctx ? await aiChats() : { text: "", n: 0 };
-    const r = await geminiRaw({ system: aiBase(c, extra), contents: [{ role: "user", parts: [{ text: prompt }] }], temperature });
+    const r = await geminiRaw({ system: aiBase(c, extra), contents: [{ role: "user", parts: [{ text: prompt }] }], temperature, onText });
     return cleanAi(r.text);
 }
 async function aiJson(prompt, { extra = "", ctx = true, temperature = 0.9 } = {}) {
@@ -1597,17 +1652,17 @@ function keyBadge() { const k = aiKey(); return k ? `Key saved on this device (�
 function openSettings() {
     $("menu").classList.add("hidden");
     const c = aiCfg(), k = aiKey();
-    $("set-model").value = c.model || "auto"; $("set-read").checked = !!c.readChats; $("set-caps").checked = !!c.captions; $("set-about").value = c.about || "";
+    $("set-model").value = MODEL_CHOICES.some(([v]) => v === c.model) ? c.model : "auto"; $("set-read").checked = !!c.readChats; $("set-caps").checked = !!c.captions; $("set-about").value = c.about || "";
     $("set-key").value = ""; $("set-key").type = "password";
     $("set-key").placeholder = k ? `Saved (…${k.slice(-4)}). Paste a new key to replace it` : "Paste your Gemini API key";
     setStatus(keyBadge(), k ? "ok" : "");
     $("settings").classList.remove("hidden");
 }
 async function aiTest() {
-    setStatus("Testing… this can take a few seconds ⏳");
+    setStatus("Testing… ⏳");
     try {
         const r = await geminiRaw({ contents: [{ role: "user", parts: [{ text: "Reply with exactly one word: pong" }] }], temperature: 0 });
-        setStatus(`✅ Working!\nModel: ${r.model}\nRoute: ${r.transport}\nGemini says: ${r.text.slice(0, 60)}` + (r.log.length ? "\n\nEarlier attempts (these failed, then it worked):\n" + r.log.join("\n") : ""), "ok");
+        setStatus(`✅ Working! Replied in ${(r.ms / 1000).toFixed(1)}s\nModel: ${r.model}\nRoute: ${r.transport}\nGemini says: ${r.text.slice(0, 60)}` + (r.log.length ? "\n\nEarlier attempts (these failed, then it worked):\n" + r.log.join("\n") : ""), "ok");
     } catch (e) { setStatus("❌ " + aiErrText(e) + (e.log && e.log.length ? "\n\nDetails:\n" + e.log.join("\n") : ""), "bad"); }
 }
 $("btn-settings").onclick = openSettings;
@@ -1619,7 +1674,7 @@ $("set-save").onclick = async () => {
     if (!v) { toast("Paste your Gemini key first"); return; }
     if (!/^[\w.\-]{20,}$/.test(v)) { setStatus("That doesn't look like a Gemini key (no spaces, at least 20 characters).", "bad"); return; }
     if (!lsSet(LS_KEY, v)) { setStatus("Couldn't save: this browser is blocking storage.", "bad"); return; }
-    lsSet(LS_TR, "");
+    lsSet(LS_TR, ""); lsSet(LS_MODEL, "");
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
     $("set-key").value = ""; $("set-key").placeholder = `Saved (…${v.slice(-4)}). Paste a new key to replace it`;
     toast("Key saved on this device 🔒"); await aiTest();
@@ -1628,7 +1683,7 @@ $("set-test").onclick = () => aiTest();
 $("set-remove").onclick = () => {
     if (!aiKey()) { toast("No key is saved"); return; }
     if (!confirm("Remove the saved Gemini key from this device?")) return;
-    try { localStorage.removeItem(LS_KEY); localStorage.removeItem(LS_TR); } catch (e) {}
+    try { localStorage.removeItem(LS_KEY); localStorage.removeItem(LS_TR); localStorage.removeItem(LS_MODEL); } catch (e) {}
     $("set-key").placeholder = "Paste your Gemini API key"; setStatus("Key removed from this device.");
 };
 $("set-model").onchange = () => aiCfgSave({ model: $("set-model").value });
@@ -1700,7 +1755,7 @@ async function draftGen(k) {
     draftBusy = true; info.className = "msgp"; info.innerHTML = '<span class="spin">✨</span> Writing something just for you…';
     try {
         let t, fresh = true;
-        if (aiKey()) t = await aiText(w[3]);
+        if (aiKey()) t = await aiText(w[3], { onText: (x) => { const d = $("dr-text"); if (d) d.value = x; } });
         else if (k === "note") { t = "💌 " + pick(NOTES); fresh = false; }
         else if (k === "ask") { t = "💭 " + pick(QUESTIONS); fresh = false; }
         else { info.innerHTML = needKey("This one is written by AI, so it needs your Gemini key."); draftBusy = false; return; }
@@ -1779,8 +1834,9 @@ async function vbSend() {
         vbSub.textContent = "Reading your last 100 chats…";
         const ctx = await aiChats();
         vbSub.textContent = ctx.n ? `Read your last ${ctx.n} chats just now 🔒` : "No chats read (turned off in Settings or empty)";
-        const r = await geminiRaw({ system: vbSystem(ctx), contents: vbContents() });
+        const r = await geminiRaw({ system: vbSystem(ctx), contents: vbContents(), onText: (t) => { bot.classList.remove("typ"); bot.textContent = t.trim(); vbBox.scrollTop = vbBox.scrollHeight; } });
         bot.classList.remove("typ"); bot.textContent = r.text.trim();
+        vbSub.textContent = (ctx.n ? `Read your last ${ctx.n} chats just now 🔒` : "No chats read") + ` · ${(r.ms / 1000).toFixed(1)}s`;
         vbHist.push({ role: "model", text: r.text.trim() }); vbSave();
         burstEl(bot, 6, HEARTS);
     } catch (e) {
@@ -1828,7 +1884,7 @@ function capsPrefetch() {
     })();
 }
 async function takeCaption(label) {
-    if (capPool.p) await Promise.race([capPool.p, sleep(1400)]);
+    if (capPool.p) await Promise.race([capPool.p, sleep(350)]);
     const d = capPool.data;
     if (d && typeof d[label] === "string" && d[label].trim()) { const c = cleanAi(d[label]).slice(0, 120); delete d[label]; return c; }
     return null;
