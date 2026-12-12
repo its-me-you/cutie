@@ -54,13 +54,11 @@
         <div id="menu" class="menu hidden">
           <button id="btn-touch">Touch together 💞</button>
           <button id="btn-mood">Set my mood 🥰</button>
-          <button id="btn-note">Send a sweet note 💌</button>
-          <button id="btn-ask">Love question 💭</button>
-          <button id="btn-ttt">Play Tic-Tac-Toe 🎮</button>
-          <button id="btn-vb">Chat with Virtual Bro</button>
-          <button id="btn-wall">Change wallpaper</button>
-          <button id="btn-test">Test call servers</button>
-          <button id="btn-clear">Clear cache</button>
+          <button id="btn-ai">AI Writer ✨</button>
+          <button id="btn-games">Games 🎮</button>
+          <button id="btn-together">Together 💞</button>
+          <button id="btn-vb">Virtual Bro 🤖</button>
+          <button id="btn-settings">Settings ⚙️</button>
           <button id="btn-logout" class="danger">Logout</button>
         </div>
       </div>
@@ -75,6 +73,7 @@
     <button id="sclose"><ion-icon name="close-outline"></ion-icon></button>
   </div>
   <div id="pinned" class="pinned hidden"><ion-icon name="pin"></ion-icon><span id="pinned-text"></span><button id="btn-unpin">✕</button></div>
+  <div id="cdpill" class="cdpill hidden"></div>
 
   <main id="chat">
     <button id="btn-older" class="older hidden">Load older messages</button>
@@ -118,7 +117,7 @@
 
 <div id="vb" class="overlay hidden vbo">
   <div class="vbh">
-    <div class="vbt"><h3>Virtual Bro 🤖</h3><small id="vb-sub">Reading your last 100 chats…</small></div>
+    <div class="vbt"><h3>Virtual Bro 🤖</h3><small id="vb-sub">Reads your last 100 chats only when you send 🔒</small></div>
     <div><button id="vb-clear" title="Clear conversation"><ion-icon name="trash-outline"></ion-icon></button><button id="vb-close" title="Close"><ion-icon name="close"></ion-icon></button></div>
   </div>
   <div id="vb-msgs" class="vbm"></div>
@@ -157,6 +156,38 @@
   <button id="btn-dl" class="vbtn" style="right:78px" title="Download"><ion-icon name="download-outline"></ion-icon></button>
   <button id="btn-vclose" class="vbtn" title="Close"><ion-icon name="close"></ion-icon></button>
   <img id="viewer-img" alt="Photo">
+</div>
+
+<div id="settings" class="overlay hidden sh">
+  <div class="shc">
+    <div class="shh"><h3>⚙️ Settings</h3><button id="set-close" title="Close">✕</button></div>
+    <div class="shb">
+      <section class="sec">
+        <h4>✨ AI (Google Gemini)</h4>
+        <p class="hint">Paste your Gemini API key once. It is saved only on this device and kept until you remove it. Get one free at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.</p>
+        <div class="keyrow"><input id="set-key" type="password" placeholder="Paste your Gemini API key" autocomplete="off" autocapitalize="off" spellcheck="false"><button id="set-eye" class="eye" title="Show / hide">👁</button></div>
+        <div class="row2"><button id="set-save" class="btn">Save</button><button id="set-test" class="btn ghost">Test</button><button id="set-remove" class="btn ghost">Remove</button></div>
+        <pre id="set-status" class="status"></pre>
+        <label class="lbl">Model<select id="set-model"></select></label>
+        <label class="chk"><input type="checkbox" id="set-read"><span>Let AI read my last 100 messages, only at the moment I use an AI feature</span></label>
+        <label class="chk"><input type="checkbox" id="set-caps"><span>AI-written captions on the love buttons</span></label>
+        <label class="lbl">About us (optional, helps AI sound like you)<textarea id="set-about" rows="3" maxlength="400" placeholder="e.g. We're long distance. We call each other jaan. Hinglish is fine."></textarea></label>
+      </section>
+      <section class="sec">
+        <h4>Chat &amp; calls</h4>
+        <button id="btn-wall" class="btn ghost wide">Change wallpaper</button>
+        <button id="btn-test" class="btn ghost wide">Test call servers</button>
+        <button id="btn-clear" class="btn ghost wide">Clear cache (keeps your key)</button>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div id="sheet" class="overlay hidden sh">
+  <div class="shc">
+    <div class="shh"><button id="sh-back" class="hidden" title="Back">‹</button><h3 id="sh-title"></h3><button id="sh-close" title="Close">✕</button></div>
+    <div id="sh-body" class="shb"></div>
+  </div>
 </div>
 
 <div id="ttt" class="overlay hidden">
