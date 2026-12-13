@@ -384,7 +384,7 @@ function start(id) {
     $("who").classList.add("hidden"); $("app").classList.remove("hidden");
     loadDraft(); applyWallpaper();
     onValue(ref(db, ".info/serverTimeOffset"), (s) => { serverOffset = s.val() || 0; offsetReady = true; });
-    presence(); callListener(); pins(); moodInit(); loveListeners(); procQueue(); clockInit(); gameInit(); extrasInit();
+    presence(); callListener(); pins(); moodInit(); loveListeners(); procQueue(); gameInit(); extrasInit(); extras2Init(); pushInit();
     getIce();
     document.addEventListener("click", askNotify, { once: true });
     requestAnimationFrame(() => setTimeout(stream, 0));
@@ -393,8 +393,8 @@ function start(id) {
 function askNotify() { if ("Notification" in window && Notification.permission === "default") { try { Notification.requestPermission(); } catch (e) {} } }
 const preview = (m) => m.body || (m.image ? "📷 Photo" : m.audio ? "🎵 Voice message" : m.fileMeta ? "📄 " + (m.fileMeta.name || "File") : m.callMeta ? "📞 Call" : "Message");
 function notifyMsg(m) {
-    if (m.sender === me || document.hasFocus() || !("Notification" in window) || Notification.permission !== "granted") return;
-    try { new Notification(`New message from ${m.sender}`, { body: preview(m), tag: "broraa-chat" }); } catch (e) {}
+    if (m.sender === me) return;
+    localNotify(`${m.sender} 💕`, preview(m), "chat");
 }
 
 /* =====================  PRESENCE / TYPING  ===================== */
@@ -402,8 +402,7 @@ function renderStatus() {
     const el = $("status");
     if (partnerTyping) { el.className = "on typ"; el.innerHTML = 'typing<span class="dots"><i></i><i></i><i></i></span>'; }
     else {
-        const c = innerWidth >= 430 ? partnerClock() : null;
-        el.className = online ? "on" : "off"; el.textContent = (online ? "online 💞" : "offline") + (c ? ` · 🕒 ${c.time}` : "");
+        el.className = online ? "on" : "off"; el.textContent = online ? "online 💞" : "offline";
     }
     $("hb").classList.toggle("on", online);
     document.body.classList.toggle("together", online);
@@ -663,7 +662,7 @@ async function send(f, o = {}) {
     const m = { sender: me, body: null, image: null, audio: null, fileMeta: null, callMeta: null, timestamp: Date.now(), status: "sent", deleted: false, edited: false, ...f };
     if (!o.system && reply) { m.replyTo = reply; cancel(false); }
     if (navigator.onLine) {
-        try { await push(ref(db, "messages"), m); }
+        try { await push(ref(db, "messages"), m); if (!m.callMeta) pushPartner({ kind: "msg", title: `${me} 💕`, body: pushPreviewOn() ? preview(m).slice(0, 140) : "New message 💌", tag: "chat", gap: 0 }); }
         catch (e) { toast("Couldn't send, will retry: " + (e.message || e), 4000); queueMsg(m); }
     } else queueMsg(m);
 }
@@ -1042,6 +1041,7 @@ async function startCall(type) {
         const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
         callRef = ref(db, `calls/active/${you}`);
         await set(callRef, { type, sender: me, status: "dialing", ringing: false, sdp: offer.sdp, startedAt: serverNow() });
+        pushPartner({ kind: "call", title: `📞 ${me} is calling`, body: type === "video" ? "Video call, tap to answer" : "Voice call, tap to answer", tag: "call", urgent: true, gap: 0 });
         onDisconnect(callRef).remove(); bindIce();
     } catch (e) { console.error(e); toast("Couldn't start the call", 3500); teardown(); return; }
     callTimeout = setTimeout(() => { if (callMeta && callMeta.status !== "connected" && !callConnected && !pc?.remoteDescription) teardown(); }, RING_MS);
@@ -1070,7 +1070,7 @@ function callListener() {
         if (offsetReady && d.startedAt && serverNow() - d.startedAt > 90000) { set(ref(db, `calls/active/${me}`), null).catch(() => {}); return; }
         callActive = true; callRole = "callee";
         const cr = ref(db, `calls/active/${me}`);
-        if (!document.hasFocus() && "Notification" in window && Notification.permission === "granted") { try { new Notification(`Incoming ${d.type} call from ${d.sender}`, { tag: "broraa-call" }); } catch (e) {} }
+        localNotify(`📞 ${d.sender} is calling`, `Incoming ${d.type} call`, "call");
         callUI("incoming");
         callMeta = { sender: d.sender, type: d.type, status: "incoming", startTime: 0 };
         cu.status.textContent = `Incoming ${d.type} call...`; startTone("incoming");
@@ -1267,6 +1267,7 @@ async function sendNudge(e, l) {
     const payload = { by: me, e, l, token: Date.now() + "_" + Math.random().toString(36).slice(2, 7) };
     if (aiKey() && aiCfg().captions) { try { const c = await takeCaption(l); if (c) payload.cap = c; } catch (x) {} }
     set(ref(db, "chat_meta/nudge"), payload).catch(() => toast("Couldn't send"));
+    pushPartner({ kind: "love", title: `${e} ${me}`, body: payload.cap || (NUDGE_MSG[l] ? NUDGE_MSG[l](me) : `${me} sent you ${String(l).toLowerCase()} ${e}`), tag: "love", gap: 3000 });
 }
 nud.addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
@@ -1349,29 +1350,6 @@ function sendTouch(e, force) {
 pad.addEventListener("pointerdown", (e) => { if (e.target.closest("button")) return; touching = true; try { pad.setPointerCapture(e.pointerId); } catch (x) {} sendTouch(e, true); });
 pad.addEventListener("pointermove", (e) => { if (touching) sendTouch(e); });
 ["pointerup", "pointercancel"].forEach((ev) => pad.addEventListener(ev, endTouch));
-
-/* =====================  THEIR LOCAL TIME (tap their name)  ===================== */
-let partnerTZ = null;
-function partnerClock() {
-    if (!partnerTZ) return null;
-    try {
-        const d = new Date(), time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: partnerTZ });
-        const hr = Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hour12: false, timeZone: partnerTZ }).format(d)) % 24;
-        return { time, hr };
-    } catch (e) { return null; }
-}
-function clockInit() {
-    try { set(ref(db, `chat_meta/tz/${me}`), Intl.DateTimeFormat().resolvedOptions().timeZone || null).catch(() => {}); } catch (e) {}
-    onValue(ref(db, `chat_meta/tz/${you}`), (s) => { partnerTZ = typeof s.val() === "string" ? s.val() : null; renderStatus(); });
-    setInterval(() => { if (!partnerTyping) renderStatus(); }, 30000);
-    const nm = document.querySelector(".nm");
-    nm.style.cursor = "pointer";
-    nm.addEventListener("click", () => {
-        const c = partnerClock();
-        if (!c) { toast(`${you}'s local time shows up once they open the app 🕒`, 2800); return; }
-        toast(`🕒 It's ${c.time} for ${you}${c.hr >= 23 || c.hr < 6 ? ", probably asleep 😴" : c.hr < 9 ? ", still early ☕" : ""}`, 3200);
-    });
-}
 
 /* =====================  TIC-TAC-TOE (shared, live)  ===================== */
 const TTT_LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
@@ -1657,6 +1635,7 @@ function openSettings() {
     $("set-key").placeholder = k ? `Saved (…${k.slice(-4)}). Paste a new key to replace it` : "Paste your Gemini API key";
     setStatus(keyBadge(), k ? "ok" : "");
     $("settings").classList.remove("hidden");
+    pushNote = { t: "", c: "" }; pushRefreshUI();
 }
 async function aiTest() {
     setStatus("Testing… ⏳");
@@ -1891,18 +1870,6 @@ async function takeCaption(label) {
 }
 
 /* =====================  GAMES  ===================== */
-SCREENS.games = {
-    title: "🎮 Games",
-    html: () => `<p class="hint">Play together, live. ✨ means AI writes the questions.</p><div class="tiles">
-      <button class="tile" data-act="g" data-g="ttt"><span>⭕</span>Tic-Tac-Toe<small>Take turns</small></button>
-      <button class="tile" data-act="g" data-g="rps"><span>✊</span>Rock Paper Scissors<small>Pick at the same time</small></button>
-      <button class="tile" data-act="g" data-g="wyr"><span>🤔</span>Would You Rather<small>✨ AI questions</small></button>
-      <button class="tile" data-act="g" data-g="tod"><span>🔥</span>Truth or Dare<small>✨ sweet &amp; playful</small></button>
-      <button class="tile" data-act="g" data-g="who"><span>🕵️</span>Guess Who Said It<small>From your last 100 chats</small></button>
-      <button class="tile" data-act="g" data-g="quiz"><span>🧠</span>Memory Lane Quiz<small>✨ about you two</small></button></div>`,
-    act: (a, el) => { if (a === "g") { const g = el.dataset.g; if (g === "ttt") { sheetClose(); $("ttt").classList.remove("hidden"); tttRender(); } else sheetGo(g); } }
-};
-
 /* ---- Rock Paper Scissors (both pick, then reveal) ---- */
 const RPS_E = { r: "✊", p: "✋", s: "✌️" }, RPS_BEATS = { r: "s", p: "r", s: "p" };
 let gRps = null, rpsShown = 0;
@@ -2080,16 +2047,6 @@ SCREENS.quiz = {
 };
 
 /* =====================  TOGETHER TOOLS: love jar, bucket list, countdown, clocks  ===================== */
-SCREENS.together = {
-    title: "💞 Together",
-    html: () => `<p class="hint">Little things just for the two of you.</p><div class="tiles">
-      <button class="tile" data-act="t" data-t="jar"><span>🫙</span>Love Jar<small>Reasons I love you</small></button>
-      <button class="tile" data-act="t" data-t="bucket"><span>🪄</span>Bucket List<small>Dreams to do together</small></button>
-      <button class="tile" data-act="t" data-t="cd"><span>⏳</span>Countdown<small>Until we meet</small></button>
-      <button class="tile" data-act="t" data-t="clocks"><span>🕒</span>Our clocks<small>Where &amp; when we are</small></button></div>`,
-    act: (a, el) => { if (a === "t") sheetGo(el.dataset.t); }
-};
-
 /* ---- Love Jar ---- */
 let tJar = {};
 const jarRef = () => ref(db, "chat_meta/jar");
@@ -2181,21 +2138,6 @@ SCREENS.cd = {
 };
 $("cdpill").onclick = () => sheetOpen("cd");
 
-/* ---- Our clocks ---- */
-const clockEmoji = (h) => (h >= 23 || h < 6 ? "😴" : h < 9 ? "☕" : h < 18 ? "☀️" : "🌙");
-SCREENS.clocks = {
-    title: "🕒 Our clocks",
-    html: () => '<div id="clk"></div>',
-    init: () => {
-        const draw = () => {
-            const el = $("clk"); if (!el) return;
-            const n = new Date(), mine = n.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), tz = (Intl.DateTimeFormat().resolvedOptions().timeZone || "").replace(/_/g, " "), c = partnerClock();
-            el.innerHTML = `<div class="clockrow"><div>You<small>${esc(tz)}</small></div><b>${clockEmoji(n.getHours())} ${esc(mine)}</b></div>` + (c ? `<div class="clockrow"><div>${esc(you)}<small>${esc(partnerTZ.replace(/_/g, " "))}</small></div><b>${clockEmoji(c.hr)} ${esc(c.time)}</b></div>` : `<p class="hint">${esc(you)}'s time appears once they open the app 🕒</p>`);
-        };
-        draw(); const t = setInterval(draw, 15000); sheet.cleanup = () => clearInterval(t);
-    }
-};
-
 /* ---- Live listeners for the shared games and tools ---- */
 let extrasOn = false;
 const gSeen = {};
@@ -2237,4 +2179,516 @@ function extrasInit() {
     });
     onValue(cdRef(), (s) => { tCd = s.val(); cdRenderPill(); sheetRefresh("cd"); });
     setInterval(cdRenderPill, 3600e3);
+}
+
+/* ====================================================================================
+   NOTIFICATIONS & PUSH (reaches the phone when the app is closed)
+   The sending phone asks a tiny free relay (push-relay-worker.js) to deliver a Web Push
+   to the partner's phone. Without the relay, you still get notifications while the app is
+   open in the background.
+   ==================================================================================== */
+const LS_RELAY = "broraa_push_relay", LS_PPREV = "broraa_push_preview", LS_PUSHON = "broraa_push_on", LS_VAPID = "broraa_push_vapid";
+let swReg = null, mySub = null, partnerSub = null, partnerAct = null, pushNote = { t: "", c: "" };
+const relayUrl = () => (lsGet(LS_RELAY) || "").trim();
+function relayParts() {
+    try { const u = new URL(relayUrl()); if (u.protocol !== "https:") return null; return { base: u.origin + u.pathname.replace(/\/+$/, ""), s: u.searchParams.get("s") || "" }; } catch (e) { return null; }
+}
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const isIOS = () => /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const isStandalone = () => { try { return window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true; } catch (e) { return false; } };
+const pushPreviewOn = () => lsGet(LS_PPREV) !== "0";
+const urlB64ToU8 = (s) => { s = String(s).replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "="; const b = atob(s), o = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) o[i] = b.charCodeAt(i); return o; };
+async function relayFetch(path, body) {
+    const p = relayParts(); if (!p) throw new Error("No relay link saved");
+    const url = `${p.base}${path}?s=${encodeURIComponent(p.s)}`;
+    let r;
+    try { r = await fetch(url, body ? { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(body) } : {}); }
+    catch (e) { throw new Error("Couldn't reach the relay. Check the link and your internet."); }
+    return await r.json().catch(() => ({ ok: false, error: "The relay answered with something unexpected (HTTP " + r.status + ")" }));
+}
+async function swInit() {
+    if (swReg) return swReg;
+    if (!("serviceWorker" in navigator)) return null;
+    try { swReg = await navigator.serviceWorker.register("sw.js"); } catch (e) { swReg = null; }
+    return swReg;
+}
+async function pushSaveSub(sub) {
+    const j = sub.toJSON ? sub.toJSON() : sub;
+    mySub = { endpoint: j.endpoint, keys: { p256dh: j.keys.p256dh, auth: j.keys.auth } };
+    await set(ref(db, `chat_meta/push/${me}`), { ...mySub, t: Date.now() });
+}
+async function pushEnable(force) {
+    if (!pushSupported()) throw new Error(isIOS() && !isStandalone() ? "On iPhone: tap Share, then Add to Home Screen, open BroRaa from your home screen and try again." : "This browser can't show background notifications.");
+    if (Notification.permission !== "granted") {
+        const p = await Notification.requestPermission();
+        if (p !== "granted") throw new Error("Notifications are blocked. Allow them for this site in your browser settings, then try again.");
+    }
+    lsSet(LS_PUSHON, "1");
+    if (!relayParts()) return "local";
+    const reg = await swInit(); if (!reg) throw new Error("Couldn't start the background helper. The app has to be opened over https.");
+    await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && !force && lsGet(LS_VAPID)) { await pushSaveSub(sub); return "push"; }
+    const k = await relayFetch("/key");
+    if (!k.ok || !k.publicKey) throw new Error(k.error || "The relay didn't answer correctly.");
+    if (sub && lsGet(LS_VAPID) !== k.publicKey) { try { await sub.unsubscribe(); } catch (e) {} sub = null; }
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToU8(k.publicKey) });
+    lsSet(LS_VAPID, k.publicKey);
+    await pushSaveSub(sub);
+    return "push";
+}
+async function pushOff() {
+    try { const reg = await swInit(); const sub = reg && (await reg.pushManager.getSubscription()); if (sub) await sub.unsubscribe(); } catch (e) {}
+    mySub = null; lsSet(LS_PUSHON, "0"); lsSet(LS_VAPID, "");
+    try { await remove(ref(db, `chat_meta/push/${me}`)); } catch (e) {}
+}
+async function pushAuto() {
+    if (lsGet(LS_PUSHON) !== "1" || !pushSupported() || Notification.permission !== "granted" || !relayParts() || mySub) return;
+    try { await pushEnable(false); } catch (e) { console.warn("Push:", e); }
+    pushRefreshUI();
+}
+/* "Am I looking at the app right now?" so the sender can skip a notification you'd see anyway */
+function activeInit() {
+    const r = ref(db, `chat_meta/active/${me}`);
+    const beat = () => { const v = document.visibilityState === "visible" && document.hasFocus(); set(r, { v, t: serverNow() }).catch(() => {}); };
+    onValue(ref(db, ".info/connected"), (s) => { if (s.val() === true) { onDisconnect(r).set({ v: false, t: 0 }).catch(() => {}); beat(); } });
+    document.addEventListener("visibilitychange", beat); window.addEventListener("focus", beat); window.addEventListener("blur", beat);
+    setInterval(() => { if (document.visibilityState === "visible" && document.hasFocus()) beat(); }, 25000);
+}
+const partnerLooking = () => !!(partnerAct && partnerAct.v === true && Math.abs(serverNow() - (partnerAct.t || 0)) < 50000);
+const pushLast = {};
+async function pushPartner(p) {
+    try {
+        if (!relayParts() || !partnerSub || !partnerSub.endpoint) return false;
+        if (partnerLooking() && !p.force) return false;
+        const now = Date.now(), k = p.tag || p.kind || "x";
+        if (now - (pushLast[k] || 0) < (p.gap == null ? 2500 : p.gap)) return false;
+        pushLast[k] = now;
+        const j = await relayFetch("/send", { subscription: partnerSub, payload: { kind: p.kind, title: p.title, body: p.body, tag: p.tag, url: "./", force: !!p.force }, urgency: p.urgent ? "high" : "normal", ttl: p.urgent ? 60 : 3600 });
+        if (j && j.gone) remove(ref(db, `chat_meta/push/${you}`)).catch(() => {});
+        return !!(j && j.ok);
+    } catch (e) { return false; }
+}
+/* While the app is open but in the background and no push is set up, show a local notification */
+function localNotify(title, body, tag) {
+    if (mySub || document.hasFocus() || !("Notification" in window) || Notification.permission !== "granted") return;
+    const o = { body, tag, icon: "icon-192.png", badge: "badge-96.png" };
+    if (swReg && swReg.showNotification) swReg.showNotification(title, o).catch(() => {});
+    else { try { new Notification(title, o); } catch (e) {} }
+}
+function pushStatusText() {
+    const rp = relayParts(), perm = "Notification" in window ? Notification.permission : "unsupported", L = [];
+    if (!pushSupported()) L.push(isIOS() && !isStandalone() ? "📱 iPhone: tap Share → Add to Home Screen, then open BroRaa from there." : "⚠️ This browser can't show background notifications.");
+    L.push(`Permission: ${perm === "granted" ? "allowed ✅" : perm === "denied" ? "blocked ❌" : perm === "default" ? "not asked yet" : perm}`);
+    L.push(`Relay link: ${rp ? "saved ✅" : "not set ❌ (needed for when the app is closed)"}`);
+    L.push(`This phone: ${mySub ? "ready ✅" : "not turned on"}`);
+    L.push(`${you}'s phone: ${partnerSub ? "ready ✅" : "hasn't turned on notifications yet"}`);
+    return L.join("\n") + (pushNote.t ? "\n\n" + pushNote.t : "");
+}
+function pushRefreshUI() {
+    const el = $("push-status"); if (!el || $("settings").classList.contains("hidden")) return;
+    el.textContent = pushStatusText(); el.className = "status " + (pushNote.c || "");
+    $("push-relay").value = relayUrl() || ""; $("push-preview").checked = pushPreviewOn();
+}
+const setPushNote = (t, c = "") => { pushNote = { t, c }; pushRefreshUI(); };
+$("push-save").onclick = async () => {
+    const v = $("push-relay").value.trim();
+    if (!v) { lsSet(LS_RELAY, ""); set(ref(db, "chat_meta/pushrelay"), null).catch(() => {}); setPushNote("Relay link removed."); return; }
+    let u; try { u = new URL(v); } catch (e) { setPushNote("That isn't a web link. Paste the Worker link, like https://broraa-push.yourname.workers.dev/?s=yoursecret", "bad"); return; }
+    if (u.protocol !== "https:") { setPushNote("The link must start with https://", "bad"); return; }
+    if (!u.searchParams.get("s")) { setPushNote("The link needs your secret at the end: …/?s=YOURSECRET", "bad"); return; }
+    const prevRelay = lsGet(LS_RELAY) || "";
+    lsSet(LS_RELAY, v);
+    setPushNote("Checking the relay… ⏳");
+    try {
+        const k = await relayFetch("/key"); if (!k.ok) throw new Error(k.error || "The relay refused the link");
+        set(ref(db, "chat_meta/pushrelay"), v).catch(() => {});   /* only a working link is shared with the other phone */
+        setPushNote("Relay works ✅" + (Notification.permission === "granted" ? "" : " Now tap “Turn on”."), "ok");
+        if ("Notification" in window && Notification.permission === "granted") { await pushEnable(true); setPushNote("Relay works ✅ This phone is ready for notifications.", "ok"); }
+    } catch (e) { lsSet(LS_RELAY, prevRelay); setPushNote("❌ " + (e.message || e) + (prevRelay ? "\nKept your previous link." : ""), "bad"); }
+};
+$("push-on").onclick = async () => {
+    setPushNote("Turning on… ⏳");
+    try { const r = await pushEnable(true); setPushNote(r === "push" ? "✅ Notifications are on for this phone, even when the app is closed." : "✅ Allowed while the app is open. To get them when the app is closed too, save your relay link above.", "ok"); }
+    catch (e) { setPushNote("❌ " + (e.message || e), "bad"); }
+};
+$("push-off").onclick = async () => { await pushOff(); setPushNote("Notifications turned off for this phone."); };
+$("push-test").onclick = async () => {
+    if (!mySub) { setPushNote("Turn notifications on first.", "bad"); return; }
+    setPushNote("Sending a test… ⏳");
+    try {
+        const j = await relayFetch("/send", { subscription: mySub, payload: { kind: "test", title: "BroRaa 💕", body: "Test notification: it works!", tag: "test", force: true }, ttl: 60 });
+        setPushNote(j.ok ? "✅ Sent. A notification should pop up in a few seconds." : `❌ ${j.error || "The push service said " + (j.status || "no") + (j.detail ? ": " + j.detail : "")}` + (j.gone ? "\nThis phone's subscription expired. Tap “Turn on” again." : ""), j.ok ? "ok" : "bad");
+    } catch (e) { setPushNote("❌ " + (e.message || e), "bad"); }
+};
+$("push-preview").onchange = () => lsSet(LS_PPREV, $("push-preview").checked ? "1" : "0");
+async function pushInit() {
+    onValue(ref(db, "chat_meta/pushrelay"), (s) => { const v = s.val(); if (typeof v === "string" && v && !relayUrl()) { lsSet(LS_RELAY, v); pushRefreshUI(); pushAuto(); } });
+    onValue(ref(db, `chat_meta/push/${you}`), (s) => { const v = s.val(); partnerSub = v && v.endpoint && v.keys ? { endpoint: v.endpoint, keys: v.keys } : null; pushRefreshUI(); });
+    onValue(ref(db, `chat_meta/active/${you}`), (s) => { partnerAct = s.val(); });
+    activeInit();
+    await swInit(); pushAuto();
+}
+
+/* ====================================================================================
+   MORE GAMES: Connect Four, Love Memory, Heart Tap Race, Love Dice, Guess My Favourite,
+   Fortune Cookie, plus the Love League scoreboard
+   ==================================================================================== */
+const setAt = (s, i, ch) => s.slice(0, i) + ch + s.slice(i + 1);
+const otherOf = (n) => (n === "Bro" ? "Raa" : "Bro");
+const winFx = () => { rain(24); burst(W / 2, H / 2, 20, CONF.concat(HEARTS)); };
+const gamePush = (text, tag, gap = 3000) => pushPartner({ kind: "game", title: `🎮 ${me}`, body: text, tag, gap });
+
+/* ---- Love League (wins across the board games) ---- */
+let gWins = { Bro: 0, Raa: 0 };
+const winsRef = () => ref(db, "chat_meta/wins");
+function renderLeague() { const el = $("lg"); if (el) el.innerHTML = `<span>💙 Bro <b>${gWins.Bro || 0}</b></span><em>🏆 Love League</em><span><b>${gWins.Raa || 0}</b> Raa 💖</span>`; }
+function addWin(n) { gWins[n] = (gWins[n] || 0) + 1; update(winsRef(), { [n]: gWins[n] }).catch(() => {}); renderLeague(); }
+SCREENS.games = {
+    title: "🎮 Games",
+    html: () => `<div class="league" id="lg"></div><p class="hint">Play together, live. ✨ means AI helps.</p><div class="tiles">
+      <button class="tile" data-act="g" data-g="c4"><span>🔴</span>Connect Four<small>Line up four hearts</small></button>
+      <button class="tile" data-act="g" data-g="mem"><span>🧸</span>Love Memory<small>Match the cute pairs</small></button>
+      <button class="tile" data-act="g" data-g="tap"><span>💖</span>Heart Tap Race<small>10 seconds, tap tap tap</small></button>
+      <button class="tile" data-act="g" data-g="dice"><span>🎲</span>Love Dice<small>Sweet little challenges</small></button>
+      <button class="tile" data-act="g" data-g="fav"><span>🎯</span>Guess My Favourite<small>How well do you know me?</small></button>
+      <button class="tile" data-act="g" data-g="fortune"><span>🥠</span>Fortune Cookie<small>✨ Crack one for love</small></button>
+      <button class="tile" data-act="g" data-g="ttt"><span>⭕</span>Tic-Tac-Toe<small>Take turns</small></button>
+      <button class="tile" data-act="g" data-g="rps"><span>✊</span>Rock Paper Scissors<small>Pick at the same time</small></button>
+      <button class="tile" data-act="g" data-g="wyr"><span>🤔</span>Would You Rather<small>✨ AI questions</small></button>
+      <button class="tile" data-act="g" data-g="tod"><span>🔥</span>Truth or Dare<small>✨ sweet &amp; playful</small></button>
+      <button class="tile" data-act="g" data-g="who"><span>🕵️</span>Guess Who Said It<small>From your last 100 chats</small></button>
+      <button class="tile" data-act="g" data-g="quiz"><span>🧠</span>Memory Lane Quiz<small>✨ about you two</small></button></div>`,
+    init: () => renderLeague(),
+    update: () => renderLeague(),
+    act: (a, el) => { if (a === "g") { const g = el.dataset.g; if (g === "ttt") { sheetClose(); $("ttt").classList.remove("hidden"); tttRender(); } else sheetGo(g); } }
+};
+SCREENS.together = {
+    title: "💞 Together",
+    html: () => `<p class="hint">Little things just for the two of you.</p><div class="tiles">
+      <button class="tile" data-act="t" data-t="jar"><span>🫙</span>Love Jar<small>Reasons I love you</small></button>
+      <button class="tile" data-act="t" data-t="bucket"><span>🪄</span>Bucket List<small>Dreams to do together</small></button>
+      <button class="tile" data-act="t" data-t="cd"><span>⏳</span>Countdown<small>Until we meet</small></button></div>`,
+    act: (a, el) => { if (a === "t") sheetGo(el.dataset.t); }
+};
+
+/* ---- Connect Four ---- */
+const C4W = 7, C4H = 6;
+let gC4 = null;
+const c4Ref = () => ref(db, "chat_meta/c4");
+const c4Valid = (d) => !!(d && typeof d.b === "string" && d.b.length === C4W * C4H);
+function c4Result(b) {
+    const at = (r, c) => (r >= 0 && r < C4H && c >= 0 && c < C4W ? b[r * C4W + c] : "");
+    for (let r = 0; r < C4H; r++) for (let c = 0; c < C4W; c++) {
+        const x = at(r, c); if (x !== "B" && x !== "R") continue;
+        for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) if ([1, 2, 3].every((k) => at(r + dr * k, c + dc * k) === x)) return { who: x === "B" ? "Bro" : "Raa", line: [0, 1, 2, 3].map((k) => (r + dr * k) * C4W + c + dc * k) };
+    }
+    return b.includes("-") ? null : { who: "draw", line: [] };
+}
+SCREENS.c4 = {
+    title: "🔴 Connect Four",
+    html: () => `<div class="msgp" id="c4-info"></div><div class="c4" id="c4-board"></div><div class="row2"><button class="btn" data-act="new">New game</button></div><p class="hint" style="margin-top:12px">Tap a column to drop your heart. First to line up four wins 💞</p>`,
+    init: () => SCREENS.c4.update(),
+    update: () => {
+        const bd = $("c4-board"); if (!bd) return;
+        const d = c4Valid(gC4) ? gC4 : null, b = d ? d.b : "-".repeat(C4W * C4H), res = d ? c4Result(b) : null;
+        bd.innerHTML = [...b].map((c, i) => `<button class="c4c ${c !== "-" ? c : ""} ${d && d.last === i ? "drop" : ""} ${res && res.line.includes(i) ? "w" : ""}" data-act="drop" data-c="${i % C4W}" aria-label="Column ${(i % C4W) + 1}">${TTT_MARK[c] || ""}</button>`).join("");
+        $("c4-info").textContent = !d ? "Press New game to start 💕" : res ? (res.who === "draw" ? "It's a draw 🤝" : res.who === me ? "You won! 🎉" : `${you} won 💕`) : d.turn === me ? `Your turn ${TTT_MARK[tttSide(me)]}` : `Waiting for ${you} ${TTT_MARK[tttSide(you)]}`;
+    },
+    act: (a, el) => {
+        if (a === "new") { gC4 = { b: "-".repeat(C4W * C4H), turn: you, last: -1, t: Date.now() }; set(c4Ref(), gC4).catch(() => toast("Couldn't start a game")); toast(`You let ${you} go first 💕`, 1800); gamePush("Connect Four: you go first 🔴", "g-c4"); SCREENS.c4.update(); return; }
+        if (a !== "drop") return;
+        const d = c4Valid(gC4) ? gC4 : null;
+        if (!d) { toast("Press New game first"); return; }
+        if (c4Result(d.b)) return;
+        if (d.turn !== me) { toast(`It's ${you}'s turn 💕`, 1400); return; }
+        const c = +el.dataset.c; let r = -1;
+        for (let i = C4H - 1; i >= 0; i--) if (d.b[i * C4W + c] === "-") { r = i; break; }
+        if (r < 0) { toast("That column is full"); return; }
+        const idx = r * C4W + c, nb = setAt(d.b, idx, tttSide(me)), res = c4Result(nb);
+        gC4 = { b: nb, turn: you, last: idx, t: Date.now() };
+        set(c4Ref(), gC4).catch(() => toast("Couldn't play that move"));
+        SCREENS.c4.update(); playOnce([[520, .05], [400, .08]], "triangle", 0.06);
+        if (res && res.who === me) { addWin(me); winFx(); }
+        gamePush(res ? (res.who === me ? "I won Connect Four 😎 Rematch?" : "Connect Four ended in a draw 🤝") : "Your turn in Connect Four 🔴", "g-c4");
+    }
+};
+
+/* ---- Love Memory (matching pairs, take turns) ---- */
+const MEM_E = ["💖", "🌹", "🧸", "🍫", "💌", "🦋", "🌙", "⭐", "🍓", "🎀", "🐰", "☕"];
+let gMem = null, memResT = 0, memDone = null;
+const memRef = () => ref(db, "chat_meta/mem");
+const memValid = (d) => !!(d && typeof d.d === "string" && d.d.length === 16 && typeof d.m === "string" && d.m.length === 16);
+const memFace = (d, i) => MEM_E[parseInt(d.d[i], 36)] || "💖";
+function memNew() {
+    const ix = shuffle(MEM_E.map((_, i) => i)).slice(0, 8), deck = shuffle([...ix, ...ix]).map((i) => i.toString(36)).join("");
+    gMem = { d: deck, m: "0".repeat(16), f: -1, s: -1, turn: you, sb: 0, sr: 0, over: false, g: Date.now(), t: Date.now() };
+    memDone = null; memResT = 0;
+    set(memRef(), gMem).catch(() => toast("Couldn't start a game"));
+    toast(`You let ${you} flip first 💕`, 1800); gamePush("Love Memory: you flip first 🧸", "g-mem");
+}
+function memSchedule() {
+    const d = gMem; if (!memValid(d) || d.s < 0 || d.over || memResT === d.t) return;
+    memResT = d.t; const tt = d.t; setTimeout(() => memResolve(tt), 1100);
+}
+function memResolve(tt) {
+    const d = gMem; if (!memValid(d) || d.s < 0 || d.t !== tt) return;
+    const match = d.d[d.f] === d.d[d.s]; let m = d.m, sb = d.sb || 0, sr = d.sr || 0, turn = d.turn;
+    if (match) { const sd = tttSide(d.turn); m = setAt(setAt(m, d.f, sd), d.s, sd); if (d.turn === "Bro") sb++; else sr++; } else turn = otherOf(d.turn);
+    const over = !m.includes("0");
+    gMem = { ...d, m, sb, sr, turn, f: -1, s: -1, over, t: tt + 1 };
+    update(memRef(), { m, sb, sr, turn, f: -1, s: -1, over, t: tt + 1 }).catch(() => {});
+    if (match && d.turn === me) burst(W / 2, H * 0.45, 10, HEARTS);
+    if (!match && turn === me && !over) ping(`${you} missed, your turn 🧸`, "mem");
+    sheetRefresh("mem"); memCheckEnd(false);
+}
+function memCheckEnd(quiet) {
+    const d = gMem; if (!memValid(d) || !d.over || memDone === d.g) return;
+    memDone = d.g; if (quiet) return;
+    const w = d.sb > d.sr ? "Bro" : d.sr > d.sb ? "Raa" : null;
+    if (w === me) { addWin(me); toast("You won Love Memory! 🎉", 2800); winFx(); }
+    else if (w) toast(`${you} won Love Memory 💕 Rematch?`, 3000);
+    else toast("Love Memory: a tie 🤝", 2600);
+}
+SCREENS.mem = {
+    title: "🧸 Love Memory",
+    html: () => `<div class="score" id="mem-score"></div><div class="msgp" id="mem-info"></div><div class="mem" id="mem-board"></div><div class="row2"><button class="btn" data-act="new">New game</button></div>`,
+    init: () => SCREENS.mem.update(),
+    update: () => {
+        const bd = $("mem-board"); if (!bd) return;
+        const d = memValid(gMem) ? gMem : null;
+        $("mem-score").innerHTML = `<div>Bro<br><b>${d ? d.sb || 0 : 0}</b></div><div>Raa<br><b>${d ? d.sr || 0 : 0}</b></div>`;
+        bd.innerHTML = Array.from({ length: 16 }, (_, i) => {
+            const up = d && (d.m[i] !== "0" || i === d.f || i === d.s);
+            return `<button class="memc ${up ? "up" : ""} ${d && d.m[i] !== "0" ? "m" + d.m[i] : ""}" data-act="flip" data-i="${i}" aria-label="Card ${i + 1}"><i>${up ? memFace(d, i) : "💗"}</i></button>`;
+        }).join("");
+        $("mem-info").textContent = !d ? "Press New game to start 💕" : d.over ? (d.sb === d.sr ? "It's a tie 🤝" : (d.sb > d.sr ? "Bro" : "Raa") === me ? "You won! 🎉" : `${you} won 💕`) : d.s >= 0 ? "Checking…" : d.turn === me ? "Your turn: flip two cards" : `Waiting for ${you}…`;
+    },
+    act: (a, el) => {
+        if (a === "new") { memNew(); SCREENS.mem.update(); return; }
+        if (a !== "flip") return;
+        const d = memValid(gMem) ? gMem : null;
+        if (!d) { toast("Press New game first"); return; }
+        if (d.over || d.s >= 0) return;
+        if (d.turn !== me) { toast(`It's ${you}'s turn 💕`, 1400); return; }
+        const i = +el.dataset.i; if (d.m[i] !== "0" || i === d.f) return;
+        playOnce([[660, .05]], "triangle", 0.05);
+        if (d.f < 0) { gMem = { ...d, f: i, t: Date.now() }; update(memRef(), { f: i, t: gMem.t }).catch(() => {}); }
+        else {
+            const match = d.d[d.f] === d.d[i], last = match && d.m.split("").filter((c) => c === "0").length === 2;
+            gMem = { ...d, s: i, t: Date.now() }; update(memRef(), { s: i, t: gMem.t }).catch(() => {}); memSchedule();
+            if (last) gamePush("Love Memory is finished, come see who won 💞", "g-mem"); else if (!match) gamePush("Your turn in Love Memory 🧸", "g-mem");
+        }
+        SCREENS.mem.update();
+    }
+};
+
+/* ---- Heart Tap Race (10 seconds, then compare) ---- */
+let gTap = null, tapRun = null, tapDone = null;
+const tapRef = () => ref(db, "chat_meta/tap");
+function tapStop() { if (tapRun) { clearInterval(tapRun.iv); tapRun = null; } }
+function tapStart() {
+    const d = gTap;
+    if (d && d[me] != null) { toast("You already played this round. Start a new one 💞"); return; }
+    if (tapRun) return;
+    const r = d && d.r ? d.r : Date.now(); let c = 3;
+    $("tap-start").disabled = true; $("tap-count").textContent = "0"; $("tap-time").textContent = c;
+    tapRun = { state: "count", n: 0, r };
+    tapRun.iv = setInterval(() => {
+        c--; if (c > 0) { $("tap-time").textContent = c; return; }
+        clearInterval(tapRun.iv); tapRun.state = "go"; const t0 = performance.now(); $("tap-time").textContent = "10.0";
+        tapRun.iv = setInterval(() => { const left = Math.max(0, 10 - (performance.now() - t0) / 1000), el = $("tap-time"); if (el) el.textContent = left.toFixed(1); if (left <= 0) tapFinish(); }, 100);
+    }, 700);
+}
+function tapFinish() {
+    const run = tapRun; tapStop(); if (!run) return;
+    const n = run.n, best = Math.max(n, Number(lsGet("broraa_tap_best")) || 0);
+    lsSet("broraa_tap_best", String(best));
+    gTap = { ...(gTap || {}), r: run.r, [me]: n };
+    update(tapRef(), { r: run.r, [me]: n }).catch(() => toast("Couldn't save your score"));
+    gamePush(gTap[you] != null ? "Heart Tap Race: the result is in 🏆" : "I played Heart Tap Race, your turn ⚡", "g-tap");
+    tapCheckEnd(false); sheetRefresh("tap");
+}
+function tapCheckEnd(quiet) {
+    const d = gTap; if (!d || d.Bro == null || d.Raa == null || tapDone === d.r) return;
+    tapDone = d.r; if (quiet) return;
+    if (d.Bro === d.Raa) toast("Heart Tap Race: a tie 🤝", 2600);
+    else if ((d.Bro > d.Raa ? "Bro" : "Raa") === me) { addWin(me); toast("You won the Heart Tap Race! 🎉", 2800); winFx(); }
+    else toast(`${you} won the Heart Tap Race 💕`, 2800);
+}
+SCREENS.tap = {
+    title: "💖 Heart Tap Race",
+    html: () => `<div class="msgp" id="tap-info"></div><div class="tapbox"><div class="taptime" id="tap-time">10.0</div><button class="tapheart" id="tap-heart" aria-label="Tap the heart">💖</button><div class="tapcount" id="tap-count">0</div></div><div class="row2"><button class="btn" id="tap-start" data-act="start">Start</button><button class="btn ghost" data-act="round">New round</button></div><p class="hint" id="tap-best" style="margin-top:10px;text-align:center"></p>`,
+    init: () => {
+        tapStop(); SCREENS.tap.update();
+        $("tap-heart").addEventListener("pointerdown", (e) => { e.preventDefault(); if (tapRun && tapRun.state === "go") { tapRun.n++; $("tap-count").textContent = tapRun.n; rise(e.clientX, e.clientY, 1); } });
+        sheet.cleanup = tapStop;
+    },
+    update: () => {
+        const el = $("tap-info"); if (!el) return;
+        const d = gTap, mine = d ? d[me] : null, theirs = d ? d[you] : null;
+        el.textContent = mine != null && theirs != null ? `💙 Bro ${d.Bro} vs ${d.Raa} Raa 💖 · ${d.Bro === d.Raa ? "A tie 🤝" : (d.Bro > d.Raa ? "Bro" : "Raa") === me ? "You win! 🎉" : `${you} wins 💕`}` : mine != null ? `You tapped ${mine} hearts! Waiting for ${you}… ⏳` : theirs != null ? `${you} already played. Can you beat them? 😏` : "Tap the heart as many times as you can in 10 seconds! ⚡";
+        $("tap-start").disabled = mine != null || !!tapRun;
+        $("tap-best").textContent = lsGet("broraa_tap_best") ? `Your best: ${lsGet("broraa_tap_best")} 💖` : "";
+    },
+    act: (a) => { if (a === "start") tapStart(); else if (a === "round") { tapStop(); const r = Date.now(); set(tapRef(), { r }).catch(() => {}); gTap = { r }; $("tap-count").textContent = "0"; $("tap-time").textContent = "10.0"; SCREENS.tap.update(); } }
+};
+
+/* ---- Love Dice ---- */
+const DICE_A = [["🤗", "Give a big virtual hug"], ["💌", "Send a sweet voice note"], ["🌹", "Write a two-line poem"], ["📸", "Send a silly selfie"], ["🎵", "Sing one line of a love song"], ["🤫", "Whisper a secret"], ["🗓️", "Plan the next date"], ["🥰", "Give three compliments"], ["🍫", "Describe the treat you'd share"], ["🌙", "Tell the dream you'd have together"]];
+const DICE_B = [["🤪", "in a silly voice"], ["🎬", "like a movie star"], ["⏱️", "in just 10 seconds"], ["😍", "using only emojis"], ["🍯", "in your sweetest way"], ["🙈", "with your eyes closed"], ["💃", "while dancing"], ["📜", "like a poet"], ["🐻", "like a cartoon bear"], ["🔮", "like a fortune teller"]];
+let gDice = null, diceBusy = false;
+const diceRef = () => ref(db, "chat_meta/dice");
+const diceText = (d) => `${DICE_A[d.a][1]} ${DICE_B[d.b][1]}`;
+const diceValid = (d) => !!(d && DICE_A[d.a] && DICE_B[d.b]);
+SCREENS.dice = {
+    title: "🎲 Love Dice",
+    html: () => `<div class="dice"><div class="die" id="die-a">🎲</div><div class="die" id="die-b">🎲</div></div><div class="quotecard" id="dice-res"></div><div class="row2"><button class="btn" id="dice-roll" data-act="roll">Roll for ${esc(you)} 🎲</button></div><div class="row2"><button class="btn ghost" data-act="chat">Send it to the chat 💬</button></div>`,
+    init: () => { diceBusy = false; SCREENS.dice.update(); },
+    update: () => {
+        const r = $("dice-res"); if (!r || diceBusy) return;
+        const d = diceValid(gDice) ? gDice : null;
+        if (d) { $("die-a").textContent = DICE_A[d.a][0]; $("die-b").textContent = DICE_B[d.b][0]; }
+        r.innerHTML = d ? `<small style="font:700 13px Manrope;color:var(--soft)">${d.by === me ? `You rolled for ${esc(you)}` : `${esc(d.by)} rolled for you`}</small><br>${esc(diceText(d))}` : "Roll the dice and give each other a sweet little challenge 💞";
+    },
+    act: (a) => {
+        if (a === "chat") { if (diceValid(gDice)) { send({ body: `🎲 ${diceText(gDice)}` }); toast(`Sent to ${you} 💌`); sheetClose(); } return; }
+        if (a !== "roll" || diceBusy) return;
+        diceBusy = true; $("dice-roll").disabled = true; let n = 0;
+        const iv = setInterval(() => {
+            const ea = $("die-a"), eb = $("die-b");
+            if (!ea || !eb) { clearInterval(iv); diceBusy = false; return; }
+            ea.textContent = pick(DICE_A)[0]; eb.textContent = pick(DICE_B)[0]; ea.classList.add("roll"); eb.classList.add("roll");
+            if (++n >= 9) {
+                clearInterval(iv); ea.classList.remove("roll"); eb.classList.remove("roll");
+                gDice = { a: Math.floor(Math.random() * DICE_A.length), b: Math.floor(Math.random() * DICE_B.length), by: me, t: Date.now() };
+                set(diceRef(), gDice).catch(() => toast("Couldn't save the roll"));
+                diceBusy = false; const rb = $("dice-roll"); if (rb) rb.disabled = false; SCREENS.dice.update();
+                burst(W / 2, H * 0.4, 10, HEARTS); gamePush(`🎲 I rolled for you: ${diceText(gDice)}`, "g-dice", 1500);
+            }
+        }, 90);
+    }
+};
+
+/* ---- Guess My Favourite ---- */
+const FAV_CATS = [["🍕", "food"], ["🎨", "colour"], ["🎵", "song"], ["🎬", "movie"], ["🌍", "place"], ["🍂", "season"], ["🐻", "animal"], ["🌸", "flower"], ["🍫", "snack"], ["💭", "memory of us"]];
+let gFav = null, favCat = "";
+const favRef = () => ref(db, "chat_meta/fav");
+function favRender() {
+    const b = $("fav-body"); if (!b) return;
+    const d = gFav, sc = (d && d.sc) || {}, catE = (c) => (FAV_CATS.find((x) => x[1] === c) || ["💭"])[0];
+    let h = `<div class="score"><div>Bro<br><b>${sc.Bro || 0}</b></div><div>Raa<br><b>${sc.Raa || 0}</b></div></div>`;
+    if (d && d.st === "ask") {
+        h += d.by === me
+            ? `<div class="quotecard">What's my favourite ${esc(d.cat)}? ${catE(d.cat)}</div><div class="msgp">Waiting for ${esc(you)} to guess… ⏳<br><small>Your answer stays hidden until they guess.</small></div><div class="row2"><button class="btn ghost" data-act="cancel">Cancel</button></div>`
+            : `<div class="quotecard">${esc(d.by)} asks:<br>What's my favourite ${esc(d.cat)}? ${catE(d.cat)}</div><label class="lbl">Your guess<input type="text" id="fav-guess" maxlength="60" placeholder="Type your guess…" data-enter="guess" autocomplete="off"></label><div class="row2"><button class="btn" data-act="guess">Guess 💘</button></div>`;
+    } else if (d && d.st === "guessed") {
+        h += `<div class="quotecard sm">${esc(d.by === me ? "My" : d.by + "'s")} favourite ${esc(d.cat)}?</div><div class="big2"><div class="opt">💭 Guess: ${esc(d.guess)}</div><div class="opt ok">✅ Answer: ${esc(d.ans)}</div></div>`;
+        h += d.by === me ? `<div class="msgp">Was ${esc(you)} right?</div><div class="row2"><button class="btn" data-act="yes">Yes! 💖</button><button class="btn ghost" data-act="no">Not quite 😜</button></div>` : `<div class="msgp">Waiting for ${esc(d.by)} to judge… ⏳</div>`;
+    } else {
+        if (d && d.st === "done") h += `<div class="quotecard sm">${d.ok ? "✅" : "❌"} ${esc(d.by === me ? you : "You")} guessed “${esc(d.guess)}” · the answer was “${esc(d.ans)}”</div>`;
+        h += `<p class="hint">Ask ${esc(you)} about you:</p><div class="chips">${FAV_CATS.map(([e, c]) => `<button class="chip ${favCat === c ? "sel" : ""}" data-act="cat" data-c="${esc(c)}">${e} ${esc(c)}</button>`).join("")}</div><label class="lbl">My answer (hidden until they guess)<input type="text" id="fav-ans" maxlength="60" placeholder="…" data-enter="ask" autocomplete="off"></label><div class="row2"><button class="btn" data-act="ask">Ask ${esc(you)} 💌</button></div>`;
+    }
+    b.innerHTML = h;
+}
+SCREENS.fav = {
+    title: "🎯 Guess My Favourite",
+    html: () => '<div id="fav-body"></div>',
+    init: () => favRender(),
+    update: () => { const a = $("fav-ans"), g = $("fav-guess"), av = a ? a.value : "", gv = g ? g.value : ""; favRender(); if ($("fav-ans")) $("fav-ans").value = av; if ($("fav-guess")) $("fav-guess").value = gv; },
+    act: (a, el) => {
+        const d = gFav, sc = { Bro: 0, Raa: 0, ...((d && d.sc) || {}) };
+        if (a === "cat") { favCat = el.dataset.c; sheetBody.querySelectorAll('.chip[data-act="cat"]').forEach((x) => x.classList.toggle("sel", x === el)); }
+        else if (a === "ask") {
+            const ans = ($("fav-ans").value || "").trim(); if (!ans) { toast("Type your answer first 💭"); return; }
+            const cat = favCat || "food";
+            set(favRef(), { cat, ans: ans.slice(0, 60), by: me, st: "ask", t: Date.now(), sc }).catch(() => toast("Couldn't send"));
+            gamePush(`💘 ${me} asks: what's my favourite ${cat}?`, "g-fav", 1500); favCat = "";
+        } else if (a === "guess") {
+            const g = ($("fav-guess").value || "").trim(); if (!g) { toast("Type your guess first 💭"); return; }
+            update(favRef(), { guess: g.slice(0, 60), st: "guessed", t: Date.now() }).catch(() => {});
+            gamePush(`${me} made a guess, come judge it 💘`, "g-fav", 1500);
+        } else if (a === "yes" || a === "no") {
+            const ok = a === "yes"; if (ok) sc[you] = (sc[you] || 0) + 1;
+            update(favRef(), { ok, st: "done", sc, t: Date.now() }).catch(() => {});
+            gamePush(ok ? "You guessed right! 💖 +1" : "Not this time 😜", "g-fav", 1500);
+        } else if (a === "cancel") update(favRef(), { st: "idle" }).catch(() => {});
+    }
+};
+
+/* ---- Fortune Cookie ---- */
+const FORTUNES = ["A long hug is coming your way, and it will fix everything.", "Lucky number 143: someone is smiling because of you right now.", "You will laugh until your cheeks hurt, together, very soon.", "The best chapter of your story is the one you are writing together.", "Tonight's forecast: 100% chance of sweet dreams.", "A surprise is on its way, and it starts with a smile.", "Your love is the kind that makes ordinary days sparkle.", "Whatever you wish for tonight, say it to each other first.", "Adventure ahead: pack snacks, bring each other.", "Someone thinks you hung the moon. Go and tell them you know.", "Your next big adventure begins with 'remember when…'.", "A kiss is waiting for you, patient but very real.", "Home is not a place for you two, it is each other.", "You will find the perfect words today, and they will be 'I love you'."];
+let gFort = null, fortBusy = false;
+const fortRef = () => ref(db, "chat_meta/fortune");
+SCREENS.fortune = {
+    title: "🥠 Fortune Cookie",
+    html: () => `<div class="cookie" id="cookie">🥠</div><div class="quotecard" id="fort-res"></div><div class="row2"><button class="btn" id="fort-btn" data-act="crack">Crack a cookie 🥠</button></div><div class="row2"><button class="btn ghost" data-act="chat">Send it to the chat 💌</button></div>${aiKey() ? "" : needKey("Without a key you get classic fortunes.")}`,
+    init: () => { fortBusy = false; SCREENS.fortune.update(); },
+    update: () => {
+        const r = $("fort-res"); if (!r || fortBusy) return;
+        const d = gFort && gFort.text ? gFort : null;
+        r.innerHTML = d ? `${esc(d.text)}<br><small style="font:700 13px Manrope;color:var(--soft)">${d.by === me ? "You cracked this one" : `${esc(d.by)} cracked this for you`} 🥠</small>` : "Crack a cookie and see what the stars say about you two 💞";
+    },
+    act: async (a) => {
+        if (a === "chat") { if (gFort && gFort.text) { send({ body: `🥠 ${gFort.text}` }); toast(`Sent to ${you} 💌`); sheetClose(); } return; }
+        if (a !== "crack" || fortBusy) return;
+        fortBusy = true; const ck = $("cookie"), btn = $("fort-btn"); btn.disabled = true; ck.classList.add("crack"); $("fort-res").innerHTML = '<span class="spin">✨</span> Reading the stars…';
+        let text = null;
+        if (aiKey()) {
+            try { text = await aiText(`Write one short fortune-cookie fortune (maximum 22 words) about love, luck and the future of ${me} and ${you}. Charming, playful and tasteful. Output only the fortune.`, { temperature: 1 }); }
+            catch (e) { toast("AI couldn't write one: " + aiErrText(e).split("\n")[0].slice(0, 90), 3500); }
+        }
+        if (!text) text = pick(FORTUNES);
+        await sleep(450);
+        gFort = { by: me, text: text.slice(0, 220), t: Date.now() }; set(fortRef(), gFort).catch(() => toast("Couldn't save it"));
+        fortBusy = false; const c2 = $("cookie"), b2 = $("fort-btn"); if (c2) c2.classList.remove("crack"); if (b2) b2.disabled = false;
+        SCREENS.fortune.update(); burst(W / 2, H * 0.35, 14, HEARTS.concat(STARS)); gamePush(`🥠 ${me} cracked a fortune cookie for you`, "g-fortune", 1500);
+    }
+};
+
+/* ---- Live listeners for the new games ---- */
+let extras2On = false;
+function extras2Init() {
+    if (extras2On) return; extras2On = true;
+    onValue(winsRef(), (s) => { gWins = { Bro: 0, Raa: 0, ...(s.val() || {}) }; renderLeague(); });
+    onValue(c4Ref(), (s) => {
+        const d = s.val(), first = !gSeen.c4; gSeen.c4 = true; const prev = gC4; gC4 = c4Valid(d) ? d : null;
+        if (!first && gC4 && gC4.t !== (prev && prev.t) && gC4.turn === me) {
+            const res = c4Result(gC4.b);
+            ping(res ? (res.who === "draw" ? "Connect Four ended in a draw 🤝" : `${you} won Connect Four 💕 Rematch?`) : gC4.last < 0 ? `${you} started Connect Four, you go first 🔴` : `${you} played Connect Four, your turn 🔴`, "c4");
+            if (sheetIsOn("c4")) playOnce([[520, .05], [700, .07]], "triangle", 0.05);
+        }
+        sheetRefresh("c4");
+    });
+    onValue(memRef(), (s) => {
+        const d = s.val(), first = !gSeen.mem; gSeen.mem = true; const prev = gMem; gMem = memValid(d) ? d : null;
+        if (gMem) { memSchedule(); memCheckEnd(first); }
+        if (!first && gMem && gMem.t !== (prev && prev.t) && gMem.turn === me && gMem.f < 0 && gMem.s < 0 && !gMem.over) ping(!prev || prev.g !== gMem.g ? `${you} started Love Memory, you flip first 🧸` : `${you} missed, your turn 🧸`, "mem");
+        sheetRefresh("mem");
+    });
+    onValue(tapRef(), (s) => {
+        const d = s.val(), first = !gSeen.tap; gSeen.tap = true; const prev = gTap; gTap = d;
+        if (d) tapCheckEnd(first);
+        if (!first && d && d[you] != null && d[me] == null && !(prev && prev[you] === d[you] && prev.r === d.r)) ping(`${you} played the Heart Tap Race, can you beat them? ⚡`, "tap");
+        sheetRefresh("tap");
+    });
+    onValue(diceRef(), (s) => {
+        const d = s.val(), first = !gSeen.dice; gSeen.dice = true; const prev = gDice; gDice = diceValid(d) ? d : null;
+        if (!first && gDice && gDice.by === you && (!prev || prev.t !== gDice.t)) { ping(`🎲 ${you} rolled for you: ${diceText(gDice)}`, "dice"); burst(W / 2, H * 0.4, 8, HEARTS); }
+        sheetRefresh("dice");
+    });
+    onValue(favRef(), (s) => {
+        const d = s.val(), first = !gSeen.fav; gSeen.fav = true; const prev = gFav; gFav = d;
+        if (!first && d && (!prev || prev.t !== d.t)) {
+            if (d.st === "ask" && d.by === you) ping(`💘 ${you} asks: what's my favourite ${d.cat}?`, "fav");
+            else if (d.st === "guessed" && d.by === me) ping(`💘 ${you} made a guess, come judge it`, "fav");
+            else if (d.st === "done" && d.by === you) ping(d.ok ? "You guessed right! 💖 +1" : "Not this time 😜", "fav");
+        }
+        sheetRefresh("fav");
+    });
+    onValue(fortRef(), (s) => {
+        const d = s.val(), first = !gSeen.fort; gSeen.fort = true; const prev = gFort; gFort = d;
+        if (!first && d && d.by === you && (!prev || prev.t !== d.t)) { ping(`🥠 ${you} cracked a fortune cookie for you`, "fortune"); burst(W / 2, H * 0.4, 10, HEARTS.concat(STARS)); }
+        sheetRefresh("fortune");
+    });
 }
