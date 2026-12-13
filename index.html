@@ -4,6 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#bf0f6b">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="BroRaa">
 <title>BroRaa Messenger</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -172,6 +177,15 @@
         <label class="chk"><input type="checkbox" id="set-read"><span>Let AI read my last 100 messages, only at the moment I use an AI feature</span></label>
         <label class="chk"><input type="checkbox" id="set-caps"><span>AI-written captions on the love buttons</span></label>
         <label class="lbl">About us (optional, helps AI sound like you)<textarea id="set-about" rows="3" maxlength="400" placeholder="e.g. We're long distance. We call each other jaan. Hinglish is fine."></textarea></label>
+      </section>
+      <section class="sec">
+        <h4>🔔 Notifications</h4>
+        <p class="hint">Get a ping even when the app is closed: messages, love buttons, calls and game turns. This needs a free little relay, see <b>push-relay-worker.js</b> (5 minute setup). Paste its link on one phone, the other picks it up by itself.</p>
+        <pre id="push-status" class="status"></pre>
+        <div class="row2"><button id="push-on" class="btn">Turn on</button><button id="push-test" class="btn ghost">Send test</button><button id="push-off" class="btn ghost">Turn off</button></div>
+        <label class="chk"><input type="checkbox" id="push-preview"><span>Show message text in notifications</span></label>
+        <label class="lbl">Relay link<input type="text" id="push-relay" placeholder="https://broraa-push.yourname.workers.dev/?s=secret" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+        <div class="row2"><button id="push-save" class="btn ghost">Save link</button></div>
       </section>
       <section class="sec">
         <h4>Chat &amp; calls</h4>
